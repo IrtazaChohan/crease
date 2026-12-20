@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Crease</title>
+<meta name="description" content="Live international cricket scorecards with live career stats.">
+<meta name="theme-color" content="#b3122e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <button id="back" class="iconbtn" aria-label="Back" hidden>&#8592;</button>
+  <h1 id="title">Crease</h1>
+  <span id="updated" aria-live="polite"></span>
+  <button id="refresh" class="iconbtn" aria-label="Refresh">&#8635;</button>
+</header>
+<main id="app"><p class="muted pad">Loading matches…</p></main>
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <button id="sheet-close" class="iconbtn close" aria-label="Close">&#10005;</button>
+    <div id="sheet-body"></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
