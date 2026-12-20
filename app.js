@@ -204,26 +204,34 @@ function parseWikiDate(dateStr, yearStr) {
   if (mi < 0 || !y) return null;
   return new Date(Date.UTC(+y, mi, dd ? +dd : 28));
 }
-async function wikiCareer(title) {
-  const key = 'crease.wc.' + title; const c = store.get(key, null);
-  if (c && Date.now() - c.at < 6 * 3600e3) return c.v;
-  const d = await wm(`${WP}?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&section=0&redirects=1&format=json&formatversion=2&origin=*`);
-  const text = d.parse?.wikitext || '';
+function parseInfobox(text) {
   const f = {};
-  for (const m of text.matchAll(/^\s*\|\s*([a-z0-9_ \/]+?)\s*=\s*(.*)$/gim)) f[m[1].toLowerCase().replace(/\s+/g, '_')] = m[2];
+  for (const m of text.matchAll(/^\s*\|\s*([a-z0-9_ \/]+?)\s*=\s*(.*)$/gim)) { const k = m[1].toLowerCase().replace(/\s+/g, '_'); if (!(k in f)) f[k] = m[2]; }
   const cols = {};
   for (let i = 1; i <= 6; i++) {
     if (!f['column' + i]) continue;
     const label = cleanWiki(f['column' + i]).toUpperCase().replace(/[^A-Z0-9]/g, '');
     const g = k => cleanWiki(f[k + i]);
     const [h, fi] = (g('100s/50s') || g('100s_50s')).split('/').map(x => num(x));
+    const cs = (g('catches/stumpings') || g('catches_stumpings')).split('/');
     cols[label] = { matches: num(g('matches')), runs: num(g('runs')), batAvg: num(g('bat_avg')), h: h || 0, f: fi || 0, top: g('top_score'),
       balls: num(g('deliveries')), wkts: num(g('wickets')), bowlAvg: num(g('bowl_avg')), five: num(g('five_for')), ten: num(g('ten_for')), best: g('best_bowling'),
-      ct: num((g('catches/stumpings') || g('catches_stumpings')).split('/')[0]), stp: num((g('catches/stumpings') || g('catches_stumpings')).split('/')[1]) };
+      ct: num(cs[0]), stp: num(cs[1]) };
   }
   const asOf = parseWikiDate(f.date, f.year);
-  const v = { title, cols, asOf: asOf ? asOf.getTime() : null };
-  store.set(key, { at: Date.now(), v });
+  return { cols, asOf: asOf ? asOf.getTime() : null };
+}
+/* The player's Wikipedia info box as it stood at time `at` (ms), or now if at is null.
+   Using the version from just before a match starts means edits made during the match can't be counted twice. */
+async function wikiCareer(title, at = null) {
+  const iso = at ? new Date(at).toISOString().replace(/\.\d+Z$/, 'Z') : 'now';
+  const key = 'crease.wr.' + title + '@' + iso; const c = store.get(key, null);
+  if (c && (at || Date.now() - c.at < 30 * 60e3)) return c.v;
+  const d = await wm(`${WP}?action=query&prop=revisions&titles=${encodeURIComponent(title)}&redirects=1&rvlimit=1&rvprop=ids|timestamp|content&rvslots=main&rvsection=0${at ? `&rvdir=older&rvstart=${iso}` : ''}&format=json&formatversion=2&origin=*`);
+  const rev = d.query?.pages?.[0]?.revisions?.[0];
+  if (!rev) throw new Error('No Wikipedia version before this match');
+  const v = { title: d.query.pages[0].title || title, revid: rev.revid, revAt: Date.parse(rev.timestamp), ...parseInfobox(rev.slots?.main?.content || '') };
+  if (!at || at < Date.now()) store.set(key, { at: Date.now(), v });
   return v;
 }
 
@@ -290,16 +298,14 @@ async function careerBase(p, m) {
   const pr = (async () => {
     const want = FMT[m.card]; if (!want) return { err: `Career figures aren't tracked for ${m.card || 'this format'}.` };
     const title = await wikiTitle(p.id, p.name); if (!title) return { err: 'No Wikipedia page found for this player.' };
-    const wc = await wikiCareer(title);
-    const label = want.find(l => wc.cols[l]);
     const start = new Date(m.date).getTime();
+    const wc = await wikiCareer(title, start);
+    const label = want.find(l => wc.cols[l]);
     if (!label) return { err: `This is their ${fmtName(m.card)} debut, or Wikipedia has no ${fmtName(m.card)} column yet.`, title, debut: true };
     const c = wc.cols[label];
     const base = { matches: c.matches, runs: c.runs, outs: c.batAvg > 0 ? Math.round(c.runs / c.batAvg) : 0, h: c.h, f: c.f, hs: parseTop(c.top),
       wkts: c.wkts, conc: c.bowlAvg > 0 ? Math.round(c.wkts * c.bowlAvg) : 0, balls: c.balls, bb: parseBB(c.best), five: c.five, ct: c.ct, st: c.stp };
-    const info = { title, asOf: wc.asOf, added: [], gapWarn: '', includesThis: false };
-    const sd = new Date(start), startDay = Date.UTC(sd.getUTCFullYear(), sd.getUTCMonth(), sd.getUTCDate());
-    if (wc.asOf && wc.asOf > startDay) { info.includesThis = true; return { base, info }; }
+    const info = { title: wc.title, revid: wc.revid, revAt: wc.revAt, asOf: wc.asOf, label, added: [], skipped: 0, gapWarn: '', includesThis: false };
     // Top up with matches between the Wikipedia date and this match
     if (wc.asOf) {
       const from = new Date(wc.asOf + 86400e3), to = new Date(start - 86400e3);
@@ -318,7 +324,13 @@ async function careerBase(p, m) {
       }
       const evs = [...seen.values()].sort((a, b) => new Date(a.d) - new Date(b.d));
       const stats = await pool(evs, 3, e => matchStats(e.lg, e.id));
-      evs.forEach((e, i) => { const s = stats[i]?.[p.id]; if (s) { add(base, s); info.added.push(e.id); } });
+      // Guard against double counting: if Wikipedia's match count grew after its "as of" date without the date
+      // being changed, those matches are already in its figures; skip that many of the earliest catch-up matches.
+      let skip = 0;
+      if (evs.some((e, i) => stats[i]?.[p.id])) {
+        try { const old = await wikiCareer(title, wc.asOf + 86400e3); const oc = old.cols[label]; if (oc) skip = Math.max(0, c.matches - oc.matches); } catch { /* keep 0 */ }
+      }
+      evs.forEach((e, i) => { const s = stats[i]?.[p.id]; if (!s) return; if (skip > 0) { skip--; info.skipped++; return; } add(base, s); info.added.push(e.id); });
       if (stats.some(x => !x)) info.gapWarn = "Couldn't load every match since Wikipedia's update, so these figures may be a match behind. Tap ↻ to try again.";
       if (missed || stats.some(x => !x)) careerCache.delete(ck);
     } else info.gapWarn = "Couldn't read the date of Wikipedia's figures, so recent matches may be missing.";
@@ -378,13 +390,13 @@ async function showMatch(lg, id) {
       if (sel === null || !inns.some(i => i.period === sel)) sel = inns.length ? inns[inns.length - 1].period : null;
       renderMatch(m, inns, sel, s => { sel = s; renderMatch(m, inns, sel); });
       stamp();
-      if (!m.live) clearTimeout(timer);
+      if (m.state === 'post') clearTimeout(timer);
     } catch (e) {
       if (view === 'match:' + id && !lastMatch) $('#app').innerHTML = `<p class="pad err">Couldn't load this match (${esc(e.message)}).</p>`;
     } finally { spin(false); }
   };
   await load();
-  if (lastMatch?.live) schedule(load, LIVE_MS);
+  if (!lastMatch || lastMatch.state !== 'post') schedule(load, lastMatch?.live ? LIVE_MS : LIST_MS);
 }
 function renderMatch(m, inns, sel, onSel) {
   if (onSel) renderMatch.onSel = onSel;
@@ -491,10 +503,31 @@ async function openPlayer(pid) {
       ${cb.info.gapWarn ? `<p class="warn">${esc(cb.info.gapWarn)}</p>` : ''}
       ${thisMatch(p, m)}
       <p class="src">Before this match: ${fmt(b.runs)} runs at ${avg(b.runs, b.outs)}${b.wkts ? `, ${fmt(b.wkts)} wickets at ${avg(b.conc, b.wkts)}` : ''}.<br>
-      Source: <a href="https://en.wikipedia.org/wiki/${encodeURIComponent(cb.info.title.replace(/ /g, '_'))}" target="_blank" rel="noopener">Wikipedia</a> figures${cb.info.asOf ? ` as of ${new Date(cb.info.asOf).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}${cb.info.added.length ? `, plus ${cb.info.added.length} later match${cb.info.added.length > 1 ? 'es' : ''} from ESPN` : ''}${cb.info.includesThis ? '. Wikipedia was updated during this match, so its figures are shown as they are' : ', plus this match live from ESPN'}. Averages are worked out from runs and dismissals.</p>`;
+      Source: <a href="https://en.wikipedia.org/w/index.php?oldid=${encodeURIComponent(cb.info.revid)}" target="_blank" rel="noopener">Wikipedia, version of ${new Date(cb.info.revAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</a> (saved before this match began; figures marked as of ${cb.info.asOf ? new Date(cb.info.asOf).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'an unknown date'})${cb.info.skipped ? `, which already counted ${cb.info.skipped} later match${cb.info.skipped > 1 ? 'es' : ''}` : ''}${cb.info.added.length ? `, plus ${cb.info.added.length} later match${cb.info.added.length > 1 ? 'es' : ''} from ESPN` : ''}${cb.info.includesThis ? '. Wikipedia was updated during this match, so its figures are shown as they are' : ', plus this match live from ESPN'}. Averages are worked out from runs and dismissals.</p>
+      <div class="chk" id="chk"><b>Double-check</b><span class="muted">Checking Wikipedia's latest figures…</span></div>`;
+    crossCheck(p, m, cb, k);
   } catch (e) {
     if (!sheet.hidden) body.innerHTML = head + `<p class="warn">Couldn't load career figures (${esc(e.message)}).</p>` + thisMatch(p, m);
   }
+}
+/* Second opinion: compare our figure with Wikipedia's current info box and link to Cricinfo. */
+async function crossCheck(p, m, cb, k) {
+  const el = () => document.getElementById('chk');
+  const links = `<a href="https://www.espncricinfo.com/ci/content/player/${encodeURIComponent(p.id)}.html" target="_blank" rel="noopener">Cricinfo profile</a> · <a href="https://en.wikipedia.org/wiki/${encodeURIComponent(cb.info.title.replace(/ /g, '_'))}" target="_blank" rel="noopener">Wikipedia now</a>`;
+  try {
+    const cur = await wikiCareer(cb.info.title);
+    const cc = cur.cols[cb.info.label]; if (!el()) return;
+    if (!cc) { el().innerHTML = `<b>Double-check</b><span>${links}</span>`; return; }
+    const n = k.now, b = k.before; const rows = [];
+    const cmp = (name, ours, theirs, pre) => {
+      const ok = ours === theirs;
+      const note = ok ? 'matches' : theirs === pre ? "Wikipedia hasn't added this match yet" : 'differs: Wikipedia may be mid-update; check Cricinfo';
+      rows.push(`<li class="${ok ? 'ok' : theirs === pre ? '' : 'bad'}"><span>${esc(name)}</span><b>${esc(fmt(ours))}</b><span>Wikipedia now: ${esc(fmt(theirs))} · ${esc(note)}</span></li>`);
+    };
+    cmp('Hundreds', n.h, cc.h, b.h); cmp('Runs', n.runs, cc.runs, b.runs); cmp('Matches', n.matches, cc.matches, b.matches);
+    if (n.wkts || cc.wkts) cmp('Wickets', n.wkts, cc.wkts, b.wkts);
+    el().innerHTML = `<b>Double-check</b><ul>${rows.join('')}</ul><span>${links}</span>`;
+  } catch { if (el()) el().innerHTML = `<b>Double-check</b><span class="muted">Couldn't reach Wikipedia right now.</span><span>${links}</span>`; }
 }
 function thisMatch(p, m) {
   const blocks = [];
@@ -525,7 +558,7 @@ function closeSheet() { $('#sheet').hidden = true; document.body.style.overflow 
 
 /* ---------- plumbing ---------- */
 function spin(on) { $('#refresh').classList.toggle('spin', on); }
-function stamp() { $('#updated').textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
+function stamp() { $('#updated').textContent = 'Updated ' + new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); }
 function schedule(fn, ms) {
   clearTimeout(timer);
   const tick = async () => { if (!document.hidden) await fn(); timer = setTimeout(tick, ms); };

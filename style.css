@@ -123,3 +123,9 @@ tr.bat td .how{color:var(--red);font-weight:500}
 .src{font-size:13px;color:var(--muted);margin-top:16px;line-height:1.45}
 .warn{font-size:14px;background:light-dark(#fff4d6,#2b2410);border-radius:10px;padding:8px 10px;margin:10px 0}
 .err{color:var(--red)}
+.chk{margin-top:12px;background:var(--panel);border-radius:12px;padding:10px 12px;font-size:14px;display:grid;gap:6px}
+.chk ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.chk li{display:grid;grid-template-columns:6em auto;gap:0 10px;align-items:baseline}
+.chk li span:last-child{grid-column:1/-1;color:var(--muted);font-size:13px}
+.chk li.ok b::after{content:" ✓";color:var(--up)}
+.chk li.bad b::after{content:" ⚠";color:var(--red)}
