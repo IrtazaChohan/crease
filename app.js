@@ -483,7 +483,7 @@ async function openPlayer(pid) {
         <div><b>${fmt(n.matches)}</b><span>Matches</span></div>
         <div><b>${fmt(n.runs)}</b><span>Runs</span>${delta(b.runs, n.runs)}</div>
         <div><b>${avg(n.runs, n.outs)}</b><span>Average</span>${b.outs ? delta(bb, ba, 2) : ''}</div>
-        <div><b>${n.h}/${n.f}</b><span>100s / 50s</span></div>
+        <div><b>${n.h}/${n.f}</b><span>100s / 50s</span>${n.h > b.h ? `<i>+${n.h - b.h} hundred${n.h - b.h > 1 ? "s" : ""}</i>` : n.f > b.f ? `<i>+${n.f - b.f} fifty</i>` : ""}</div>
         <div><b>${esc(hsStr(n.hs))}</b><span>Highest</span></div>
         ${showBowl ? `<div><b>${fmt(n.wkts)}</b><span>Wickets</span>${delta(b.wkts, n.wkts)}</div><div><b>${avg(n.conc, n.wkts)}</b><span>Bowl avg</span>${b.wkts ? delta(wb, wa, 2) : ''}</div><div><b>${esc(bbStr(n.bb))}</b><span>Best</span></div>` : `<div><b>${fmt(n.ct)}</b><span>Catches</span>${delta(b.ct, n.ct)}</div>`}
       </div>
